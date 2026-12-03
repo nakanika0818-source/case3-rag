@@ -1,36 +1,147 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# 社内文書検索AI
 
-## Getting Started
+案件3の学習用MVPです。社員が質問すると、社内PDFから関連箇所を検索し、回答と出典（文書名・ページ番号）を表示します。出典をクリックすると元のPDFの該当ページが開きます。会話履歴は本人の最新10件を表示します。
 
-First, run the development server:
+## 対象範囲と確認結果
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+教材PDF 5本（全9ページ、9チャンク）で検証しました。PDF 200本の取り込み、部署別閲覧制御、Word・Confluence・Slackへの対応は今後の対象です。
+
+| 確認項目 | ローカルの結果 |
+|---|---|
+| 資料に答えがある質問 | 10問中10問で回答と出典を確認。目標は8問以上 |
+| 資料に答えがない質問 | 2問中2問で「登録資料からは確認できません」と表示 |
+| 応答時間 | 同一質問をブラウザから3回送信。4.14秒、4.00秒、4.10秒。平均4.08秒 |
+| アクセス制御 | 未ログインの検索APIは401。ログアウト後は出典PDFを開けない |
+| 出典・履歴 | 該当ページに遷移し、再読み込み後も履歴が残る |
+
+応答時間は「在宅勤務手当はいくらで、どんな月に支給されますか？」を使い、送信から表示まで計測しました。Vercel上での動作・応答時間と、新規環境での初期設定SQLの一括実行は今後確認します。
+
+## システム構成
+
+```mermaid
+flowchart TD
+    A["教材PDF"] --> B["Pythonで本文とページ番号を抽出"]
+    B --> C["OpenAIで本文をベクトル化"]
+    C --> D["Supabaseで本文・ページ番号・ベクトルを保存"]
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+```mermaid
+flowchart TD
+    U["社員ブラウザ"] -->|"質問"| N["Next.js サーバー"]
+    N -->|"ログインを確認"| H["Supabase Auth"]
+    N -->|"質問をベクトル化"| E["OpenAI Embeddings API"]
+    N -->|"関連箇所と前後ページを取得"| D["Supabase PostgreSQL / pgvector"]
+    N -->|"質問と根拠の抜粋を渡す"| C["Claude API"]
+    N -->|"本人の履歴を保存"| D
+    N -->|"回答・出典リンク・PDFを返す"| U
+```
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Next.jsのサーバーで、ログイン状態とメールドメインを確認してから検索・PDF配信を行います。履歴は本人のセッションで読み書きし、Supabaseの行単位のアクセス制御（RLS）で利用者ごとに分離します。共有PDFの部署別制限はPhase 2の対象です。
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Supabaseの東京リージョンは採用条件です。公開時に実際のプロジェクト設定を確認します。外部AIの処理地域・保存期間・学習利用・削除条件は、利用サービスと契約条件ごとに確認します。教材での検証結果は、実運用のセキュリティ審査やSOC 2の認証を示すものではありません。
 
-## Learn More
+## ローカルで起動する
 
-To learn more about Next.js, take a look at the following resources:
+コマンドはリポジトリのルート（`rag-web`）で実行します。Node.js、npm、Python 3.12（Windowsで`py`コマンドを使用）、Supabaseのプロジェクトを用意します。動作確認に使用したPythonは3.12です。
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+1. SupabaseのSQL Editorで `supabase/create_documents.sql`、`supabase/create_conversations.sql` の順に実行します。
+2. Supabase Authの管理画面でメール・パスワードのテストユーザーを作ります。`ALLOWED_EMAIL_DOMAINS` とユーザーのメールドメインを揃えます。管理者がアカウントを作る運用では、公開前に自己登録を無効にし、許可したアカウントだけでログインできることを確認します。
+3. `.env.local` にログイン用設定を書きます。この例のURL、公開用キー、ドメインは実際の値に置き換えます。
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+```dotenv
+NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
+ALLOWED_EMAIL_DOMAINS=example.com
+RAG_MOCK=1
+```
 
-## Deploy on Vercel
+4. 依存関係をインストールし、開発サーバーを起動します。
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+```powershell
+npm ci
+npm run dev -- --hostname 127.0.0.1
+```
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+5. ターミナルの `Local:` に表示されたURLを開き、ログインします。`RAG_MOCK=1` では仮の回答を返します。本物の回答を試すときは、後述のデータ登録を済ませ、サーバー用の環境変数を設定して `RAG_MOCK=0` で再起動します。
+
+### 環境変数
+
+| 変数名 | 用途 |
+|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL` | ログイン用のプロジェクトURL |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | ログイン用の公開キー |
+| `ALLOWED_EMAIL_DOMAINS` | 許可するメールドメイン。複数の場合はカンマ区切り |
+| `SUPABASE_URL` | 検索用のプロジェクトURL。ログイン用と同じプロジェクト |
+| `SUPABASE_SECRET_KEY` | 検索用のサーバー専用キー |
+| `OPENAI_API_KEY` | 本文・質問のベクトル化 |
+| `ANTHROPIC_API_KEY` | Claudeによる回答生成 |
+| `ANTHROPIC_MODEL` | 回答生成モデル。検証時は `claude-sonnet-4-6` |
+| `RAG_MOCK` | `1` で仮の回答。実際の回答を試すときは `0` |
+
+Secret keyとAIのAPIキーは、ローカルでは実行するPowerShellの環境変数に設定します。Vercelでは環境変数として登録します。値はREADME、コード、Gitの履歴、スクリーンショットに入れません。
+
+## 運用手順書
+
+### PDFを追加する
+
+1. 登録前に、全社員に公開できるPDFか、テキストを抽出できるかを確認します。
+2. 依存関係を入れ、対象のPDFを取り込みます。次は1本を指定する例です。複数本の場合は、対象のパスを並べて指定します。
+
+```powershell
+py -m pip install -r scripts/requirements.txt
+py scripts/ingest.py "private-docs/case3-doc1-employment-rules.pdf" -o scripts/chunks-all.jsonl
+py scripts/embed_all.py
+py scripts/make_import_sql.py
+```
+
+3. `embed_all.py` を実行するPowerShellには `OPENAI_API_KEY` を設定します。登録予定件数を確認し、`scripts/import_documents.sql` を対象プロジェクトのSQL Editorで実行します。同じファイル名・ページ番号・チャンク番号の本文とベクトルは更新されます。
+4. PDFを出典リンクから開けるようにする場合は、`private-docs/` に実ファイルを置き、`src/lib/documents-shared.ts` の許可リストにファイル名・表示名・ページ数を登録します。変更後にビルドし、ログイン時に開けることと未ログイン時に拒否されることを確認します。
+
+生成される `chunks*.jsonl` と `import_documents.sql` には本文やベクトルが入ります。Gitに含めないファイルです。
+
+### PDFを差し替える
+
+本文やページ構成を変更した文書は、PDFの抽出とベクトル化をその文書についてやり直します。埋め込みモデルを変える場合は、全対象文書を作り直し、質問にも同じモデルを使います。
+
+登録SQLは同じキーを更新します。ページ数やチャンク数が減った場合、旧版の余った行は残るため、対象ファイル名で確認し、バックアップを取ったうえで管理者が旧版の行を整理します。差し替えたPDFのページ番号とDBの登録内容が一致することを、検索と出典リンクで確認します。
+
+埋め込みの費用は、送信した本文・質問の入力トークン数と採用モデルの単価に応じます。再取り込みは変更があった文書単位で行い、利用料は各サービスの管理画面で確認します。 [OpenAI APIの料金表](https://openai.com/api/pricing/)
+
+### 回答精度が落ちたとき
+
+1. 元のPDFに正解が載っているか確認します。
+2. 抽出した本文とページ番号を確認します。表の並びや改ページで必要な条件が切れていないか見ます。
+3. 検索結果に該当する箇所が入っているか確認します。足りない場合は、取り込みの区切り、検索順位、前後ページの取得を見直します。
+4. 検索結果に根拠があれば、回答の組み立てと引用ページを確認します。修正後は教材CSVで正答・出典・「確認できません」の動作を再確認します。
+
+## Vercelへのデプロイ
+
+1. VercelにGitHubリポジトリを読み込ませます。この構成では `package.json` がリポジトリのルートにあるため、その場所をビルド対象にします。
+2. Supabaseのリージョンを確認し、上の表の環境変数をVercelの対象環境に登録します。本物の回答を出す環境では `RAG_MOCK=0` とします。公開用の設定を変えたら再デプロイします。
+3. PDFを添付する場合は教材を共有できる範囲を確認します。アプリの認証はGitHub上のファイルには適用されません。教材を同梱するなら、共有が認められた範囲でリポジトリの閲覧権限を設定します。
+4. デプロイ後に、ログイン、出典付き回答、該当なし、履歴、PDF配信、未ログイン時の拒否を確認します。応答時間は本番URLで測り直します。
+
+参考：[VercelのGitHub連携](https://vercel.com/docs/git/vercel-for-github) · [Vercelの環境変数](https://vercel.com/docs/environment-variables) · [Next.jsのファイルトレース](https://nextjs.org/docs/app/api-reference/config/next-config-js/output)
+
+**デプロイURL**：デプロイ後に追記。
+
+## Phase 2の提案
+
+講座の想定に基づく概算です。実際の範囲と費用は追加ヒアリング後に見積もります。
+
+| 追加機能 | できること | 想定費用 | 想定工数 |
+|---|---|---:|---:|
+| 部署別アクセス制御（RLS） | 質問の候補・回答・PDFを閲覧権限の範囲に限定 | 20万円 | 4人日 |
+| Word・Confluence対応 | 既存の資料を追加形式から取り込む | 15万円 | 3人日 |
+| 差分更新 | 更新された文書だけを再取り込み | 20万円 | 4人日 |
+| Slack連携 | Slackから質問し、出典を確認 | 15万円 | 3人日 |
+| 管理画面 | 質問ログを集計し、資料や回答の改善に活用 | 25万円 | 5人日 |
+
+まず部署別アクセス制御を整え、公開範囲の異なる文書を追加できるようにします。次に更新量や利用状況を見て、対応形式と更新自動化の優先順位を決めます。
+
+## 振り返り
+
+- PDFの抽出で見た目のよく似た異なる文字が混ざり、文字を正規化して検索しやすくしました。
+- 金額と支給条件が別ページにある文書は、検索で見つかったページの前後も取得し、根拠ごとのページ番号を残しました。
+- 根拠が足りないときは「登録資料からは確認できません」と返す仕組みにし、資料に答えがない質問も評価しました。
+- 応答時間を処理別に測ると、毎回のPython起動が9.41秒を占めていました。回答処理をNext.jsのサーバー内に移し、ブラウザの平均応答時間を約15.3秒から4.08秒に短縮しました。

@@ -39,3 +39,12 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# python
+__pycache__/
+*.py[cod]
+
+# PDF取り込みの生成物・教材本文を含むデータ（Gitに入れない）
+chunks*.jsonl
+import_documents.sql
+search_sample.sql
